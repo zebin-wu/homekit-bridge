@@ -168,3 +168,66 @@ do
     end
     assert(client:send("") == 0)
 end
+
+---Test invalid maxlen for recv/recvfrom.
+do
+    local sock <close> = socket.create("UDP", "IPV4")
+    bindEphemeral(sock, "127.0.0.1")
+    for _, maxlen in ipairs({0, -1}) do
+        assert(pcall(sock.recv, sock, maxlen) == false)
+        assert(pcall(sock.recvfrom, sock, maxlen) == false)
+    end
+end
+
+---Test varying and oversized maxlen on reusable UDP receive buffer.
+do
+    local server <close> = socket.create("UDP", "IPV4")
+    local port = bindEphemeral(server, "127.0.0.1")
+    local client <close> = socket.create("UDP", "IPV4")
+    client:connect("127.0.0.1", port)
+
+    local cases = {
+        { size = 32, maxlen = 64 },
+        { size = 512, maxlen = 1024 },
+        { size = 32, maxlen = 64 },
+        { size = 3072, maxlen = 4096 },
+        { size = 256, maxlen = 512 },
+    }
+    local done = core.createMQ(1)
+    core.createTimer(function ()
+        for _, tc in ipairs(cases) do
+            local msg, addr, rport = server:recvfrom(tc.maxlen)
+            assert(#msg == tc.size)
+            assert(server:sendto(msg, addr, rport) == #msg)
+        end
+        done:send(true)
+    end):start(0)
+
+    for _, tc in ipairs(cases) do
+        local msg = fillStr(tc.size)
+        assert(client:send(msg) == #msg)
+        assert(client:recv(tc.maxlen) == msg)
+    end
+    assert(done:recv() == true)
+end
+
+---Test concurrent recv on the same socket fails without corrupting pending receive.
+do
+    local server <close> = socket.create("UDP", "IPV4")
+    local port = bindEphemeral(server, "127.0.0.1")
+    local client <close> = socket.create("UDP", "IPV4")
+    client:connect("127.0.0.1", port)
+
+    local done = core.createMQ(1)
+    core.createTimer(function ()
+        local msg = server:recvfrom(128)
+        done:send(msg)
+    end):start(0)
+
+    core.sleep(10)
+    assert(pcall(server.recvfrom, server, 4096) == false)
+
+    local payload = fillStr(64)
+    assert(client:send(payload) == #payload)
+    assert(done:recv() == payload)
+end

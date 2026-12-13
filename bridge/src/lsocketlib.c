@@ -5,6 +5,7 @@
 // See [CONTRIBUTORS.md] for the list of homekit-bridge project authors.
 
 #include <lauxlib.h>
+#include <pal/mem.h>
 #include <pal/socket.h>
 #include <HAPBase.h>
 #include <HAPLog.h>
@@ -13,11 +14,14 @@
 #include "app_int.h"
 
 #define LUA_SOCKET_OBJECT_NAME "Socket*"
+#define LSOCKET_RX_BUF_RETAIN_LEN 2048
 
 typedef struct {
     bool destroyed;
+    bool receiving;
     pal_socket_obj socket;
-    luaL_Buffer B;
+    char *rx_buf;
+    size_t rx_cap;
 } lsocket_obj;
 
 static const HAPLogObject lsocket_log = {
@@ -38,12 +42,62 @@ static const char *lsocket_af_strs[] = {
     NULL,
 };
 
+static void lsocket_rx_buf_free(lsocket_obj *obj) {
+    if (obj->rx_buf) {
+        pal_mem_free(obj->rx_buf);
+        obj->rx_buf = NULL;
+    }
+    obj->rx_cap = 0;
+}
+
+static char *lsocket_rx_buf_prep(lua_State *L, lsocket_obj *obj, size_t len) {
+    if (obj->rx_buf && obj->rx_cap >= len) {
+        return obj->rx_buf;
+    }
+
+    // No unread data is kept between recv/recvfrom calls; free first to avoid
+    // unnecessary copies and temporary dual-buffer peaks.
+    lsocket_rx_buf_free(obj);
+
+    char *buf = pal_mem_alloc(len);
+    if (luai_unlikely(!buf)) {
+        luaL_error(L, "out of memory");
+    }
+    obj->rx_buf = buf;
+    obj->rx_cap = len;
+    return buf;
+}
+
+static void lsocket_rx_buf_release_excess(lsocket_obj *obj) {
+    if (obj->rx_cap > LSOCKET_RX_BUF_RETAIN_LEN) {
+        lsocket_rx_buf_free(obj);
+    }
+}
+
+static void lsocket_obj_cleanup(lsocket_obj *obj) {
+    if (!obj->destroyed) {
+        pal_socket_obj_deinit(&obj->socket);
+        obj->destroyed = true;
+    }
+    obj->receiving = false;
+    lsocket_rx_buf_free(obj);
+}
+
+static lsocket_obj *lsocket_obj_new(lua_State *L) {
+    lsocket_obj *obj = lua_newuserdata(L, sizeof(lsocket_obj));
+    obj->destroyed = true;
+    obj->receiving = false;
+    obj->rx_buf = NULL;
+    obj->rx_cap = 0;
+    luaL_setmetatable(L, LUA_SOCKET_OBJECT_NAME);
+    return obj;
+}
+
 static int lsocket_create(lua_State *L) {
     pal_socket_type type = luaL_checkoption(L, 1, NULL, lsocket_type_strs);
     pal_net_addr_family af = luaL_checkoption(L, 2, NULL, lsocket_af_strs);
 
-    lsocket_obj *obj = lua_newuserdata(L, sizeof(lsocket_obj));
-    luaL_setmetatable(L, LUA_SOCKET_OBJECT_NAME);
+    lsocket_obj *obj = lsocket_obj_new(L);
 
     if (luai_unlikely(!pal_socket_obj_init(&obj->socket, type, af))) {
         luaL_error(L, "failed to initalize socket object");
@@ -169,6 +223,8 @@ static int finishaccept(lua_State *L, int status, lua_KContext extra) {
 
     switch (err) {
     case PAL_ERR_OK: {
+        lsocket_obj *new_o = lua_touserdata(L, 2);
+        new_o->destroyed = false;
         const char *addr = lua_touserdata(L, -1);
         lua_pop(L, 1);
         lua_pushstring(L, addr);
@@ -189,14 +245,13 @@ static int lsocket_obj_accept(lua_State *L) {
     char addr[PAL_NET_ADDR_STR_LEN];
     uint16_t port;
 
-    lsocket_obj *new_o = lua_newuserdata(L, sizeof(lsocket_obj));
-    luaL_setmetatable(L, LUA_SOCKET_OBJECT_NAME);
-    new_o->destroyed = false;
+    lsocket_obj *new_o = lsocket_obj_new(L);
 
     pal_err err = pal_socket_accept(&obj->socket, &new_o->socket, addr,
         sizeof(addr), &port, lsocket_accepted_cb, L);
     switch (err) {
     case PAL_ERR_OK: {
+        new_o->destroyed = false;
         lua_pushstring(L, addr);
         lua_pushinteger(L, port);
         return 3;
@@ -350,6 +405,7 @@ static int finishrecv(lua_State *L, int status, lua_KContext extra) {
     bool isrecvfrom = (bool)extra;
     pal_err err = lua_tointeger(L, -1);
     lua_pop(L, 1);
+    obj->receiving = false;
 
     switch (err) {
     case PAL_ERR_OK: {
@@ -357,8 +413,8 @@ static int finishrecv(lua_State *L, int status, lua_KContext extra) {
         const char *addr = lua_touserdata(L, -2);
         uint16_t port = lua_tointeger(L, -3);
         lua_pop(L, 3);
-        luaL_addsize(&obj->B, len);
-        luaL_pushresult(&obj->B);
+        lua_pushlstring(L, obj->rx_buf, len);
+        lsocket_rx_buf_release_excess(obj);
         if (!isrecvfrom) {
             return 1;
         }
@@ -367,6 +423,7 @@ static int finishrecv(lua_State *L, int status, lua_KContext extra) {
         return 3;
     } break;
     default:
+        lsocket_rx_buf_release_excess(obj);
         lua_pushstring(L, pal_err_string(err));
         return lua_error(L);
     }
@@ -376,20 +433,26 @@ static int finishrecv(lua_State *L, int status, lua_KContext extra) {
 static int lsocket_obj_recv(lua_State *L) {
     lsocket_obj *obj = lsocket_obj_get(L, 1);
     lua_Integer maxlen = luaL_checkinteger(L, 2);
-    luaL_argcheck(L, maxlen >= 0 && maxlen <= UINT32_MAX, 2, "maxlen out of range");
+    luaL_argcheck(L, maxlen > 0 && maxlen <= UINT32_MAX, 2, "maxlen out of range");
 
-    luaL_buffinit(L, &obj->B);
+    if (luai_unlikely(obj->receiving)) {
+        lua_pushstring(L, pal_err_string(PAL_ERR_BUSY));
+        return lua_error(L);
+    }
+
+    char *buf = lsocket_rx_buf_prep(L, obj, maxlen);
     size_t len = maxlen;
-    pal_err err = pal_socket_recv(&obj->socket,
-        luaL_prepbuffsize(&obj->B, maxlen), &len, lsocket_recved_cb, L);
+    pal_err err = pal_socket_recv(&obj->socket, buf, &len, lsocket_recved_cb, L);
     switch (err) {
     case PAL_ERR_OK:
-        luaL_addsize(&obj->B, len);
-        luaL_pushresult(&obj->B);
+        lua_pushlstring(L, buf, len);
+        lsocket_rx_buf_release_excess(obj);
         return 1;
     case PAL_ERR_IN_PROGRESS:
+        obj->receiving = true;
         return lua_yieldk(L, 0, (lua_KContext)false, finishrecv);
     default:
+        lsocket_rx_buf_release_excess(obj);
         lua_pushstring(L, pal_err_string(err));
         return lua_error(L);
     }
@@ -398,25 +461,32 @@ static int lsocket_obj_recv(lua_State *L) {
 static int lsocket_obj_recvfrom(lua_State *L) {
     lsocket_obj *obj = lsocket_obj_get(L, 1);
     lua_Integer maxlen = luaL_checkinteger(L, 2);
-    luaL_argcheck(L, maxlen >= 0 && maxlen <= UINT32_MAX, 2, "maxlen out of range");
+    luaL_argcheck(L, maxlen > 0 && maxlen <= UINT32_MAX, 2, "maxlen out of range");
+
+    if (luai_unlikely(obj->receiving)) {
+        lua_pushstring(L, pal_err_string(PAL_ERR_BUSY));
+        return lua_error(L);
+    }
 
     char addr[PAL_NET_ADDR_STR_LEN];
     uint16_t port;
-    luaL_buffinit(L, &obj->B);
+    char *buf = lsocket_rx_buf_prep(L, obj, maxlen);
     size_t len = maxlen;
     pal_err err = pal_socket_recvfrom(&obj->socket,
-        luaL_prepbuffsize(&obj->B, maxlen), &len, addr, sizeof(addr),
+        buf, &len, addr, sizeof(addr),
         &port, lsocket_recved_cb, L);
     switch (err) {
     case PAL_ERR_OK:
-        luaL_addsize(&obj->B, len);
-        luaL_pushresult(&obj->B);
+        lua_pushlstring(L, buf, len);
+        lsocket_rx_buf_release_excess(obj);
         lua_pushstring(L, addr);
         lua_pushinteger(L, port);
         return 3;
     case PAL_ERR_IN_PROGRESS:
+        obj->receiving = true;
         return lua_yieldk(L, 0, (lua_KContext)true, finishrecv);
     default:
+        lsocket_rx_buf_release_excess(obj);
         lua_pushstring(L, pal_err_string(err));
         return lua_error(L);
     }
@@ -430,17 +500,13 @@ static int lsocket_obj_readable(lua_State *L) {
 
 static int lsocket_obj_destroy(lua_State *L) {
     lsocket_obj *obj = lsocket_obj_get(L, 1);
-    pal_socket_obj_deinit(&obj->socket);
-    obj->destroyed = true;
+    lsocket_obj_cleanup(obj);
     return 0;
 }
 
 static int lsocket_obj_gc(lua_State *L) {
     lsocket_obj *obj = luaL_checkudata(L, 1, LUA_SOCKET_OBJECT_NAME);
-    if (!obj->destroyed) {
-        pal_socket_obj_deinit(&obj->socket);
-        obj->destroyed = true;
-    }
+    lsocket_obj_cleanup(obj);
     return 0;
 }
 
