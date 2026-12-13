@@ -45,7 +45,19 @@ idf_build_component(${CMAKE_CURRENT_LIST_DIR}/../dependencies)
 set(components dependencies)
 
 idf_build_process(${IDF_TARGET}
-    COMPONENTS idf::spiffs idf::esp_psram idf::console
+    COMPONENTS
+        idf::spiffs
+        idf::esp_psram
+        idf::console
+        idf::esp_wifi
+        idf::esp_phy
+        idf::nvs_flash
+        idf::mbedtls
+        idf::driver
+        idf::esp_event
+        idf::esp_timer
+        idf::spi_flash
+        idf::freertos
     SDKCONFIG ${CMAKE_SOURCE_DIR}/sdkconfig
     SDKCONFIG_DEFAULTS ${CMAKE_CURRENT_LIST_DIR}/../sdkconfig.defaults
     BUILD_DIR ${CMAKE_BINARY_DIR}
