@@ -94,7 +94,7 @@ local function createSignatureAppender(ctx)
 end
 
 local function genSignatureARC4(method, path, signed_nonce, query)
-    local ctx = hash.create("SHA1")
+    local ctx <close> = hash.create("SHA1")
     local append, appendQuery = createSignatureAppender(ctx)
     append(method)
     append(path)
@@ -104,7 +104,7 @@ local function genSignatureARC4(method, path, signed_nonce, query)
 end
 
 local function genSignature(path, nonce, signNonce, query)
-    local ctx = hash.create("SHA256", signNonce)
+    local ctx <close> = hash.create("SHA256", signNonce)
     local append, appendQuery = createSignatureAppender(ctx)
     append(path)
     append(base64.encode(signNonce))
@@ -118,7 +118,7 @@ local function genNonce()
 end
 
 local function signNonce(ssecurity, nonce)
-    return hash.create("SHA256"):update(ssecurity):update(nonce):digest()
+    return hash.digest("SHA256", ssecurity, nonce)
 end
 
 local function parseUTC(s)
@@ -557,7 +557,7 @@ function M.session(region, username, password, ticket, captcode)
         tsOffset = 0,
         region = region,
         username = username,
-        password = hash.create("MD5"):update(password):hexdigest():upper(),
+        password = hash.hexdigest("MD5", password):upper(),
         agent = ("Android-7.1.1-1.0.0-ONEPLUS A3010-136-%s APP/xiaomi.smarthome APPV/62830"):format(cache.agentId),
         cookie = buildCookie({
             sdkVersion = "3.8.6",

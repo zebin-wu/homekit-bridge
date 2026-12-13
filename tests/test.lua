@@ -1,5 +1,6 @@
 local suites = {
     "testcore",
+    "testcrypto",
     "testsocket",
     "teststream",
     "testnvs",

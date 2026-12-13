@@ -32,11 +32,28 @@ function hash:digest() end
 ---@nodiscard
 function hash:hexdigest() end
 
+---Close the hash context and release underlying resources.
+function hash:close() end
+
 ---Create a hash context.
 ---@param type HashType
 ---@param key? string If key is set, HMAC will be used.
 ---@return HashContext ctx
 ---@nodiscard
 function M.create(type, key) end
+
+---Compute a one-shot binary digest without allocating a hash context object.
+---@param type HashType
+---@param ... string|nil Input binary chunks (nil or empty chunks are skipped).
+---@return string digest
+---@nodiscard
+function M.digest(type, ...) end
+
+---Compute a one-shot lowercase hexadecimal digest without allocating a hash context object.
+---@param type HashType
+---@param ... string|nil Input binary chunks (nil or empty chunks are skipped).
+---@return string hexdigest
+---@nodiscard
+function M.hexdigest(type, ...) end
 
 return M

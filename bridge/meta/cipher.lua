@@ -124,6 +124,9 @@ function ctx:finish() end
 ---@nodiscard
 function ctx:process(op, key, iv, input) end
 
+---Close the cipher context and release underlying resources.
+function ctx:close() end
+
 ---Create a cipher context.
 ---@param type CipherType Cipher type.
 ---@return ChiperContext context Cipher context.

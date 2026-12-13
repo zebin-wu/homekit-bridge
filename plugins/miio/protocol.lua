@@ -134,14 +134,7 @@ end
 ---@param ... string
 ---@return string digest
 local function md5(...)
-    local ctx = hash.create("MD5")
-    for i = 1, select("#", ...) do
-        local part = select(i, ...)
-        if part ~= nil and part ~= "" then
-            ctx:update(part)
-        end
-    end
-    return ctx:digest()
+    return hash.digest("MD5", ...)
 end
 
 ---Create an encryption.

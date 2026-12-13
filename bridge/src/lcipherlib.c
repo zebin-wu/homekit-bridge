@@ -99,46 +99,74 @@ static const char *lcipher_op_strs[] = {
 };
 
 typedef struct {
+    bool closed;
     pal_cipher_ctx ctx;
 } lcipher_ctx;
+
+static lcipher_ctx *lcipher_ctx_get(lua_State *L, int idx) {
+    lcipher_ctx *ctx = LCIPHER_GET_CTX(L, idx);
+    if (luai_unlikely(ctx->closed)) {
+        luaL_error(L, "attempt to use a closed cipher context");
+    }
+    return ctx;
+}
+
+static void lcipher_ctx_cleanup(lcipher_ctx *ctx) {
+    if (!ctx->closed) {
+        pal_cipher_ctx_deinit(&ctx->ctx);
+        ctx->closed = true;
+    }
+}
 
 static int lcipher_create(lua_State *L) {
     pal_cipher_type type = luaL_checkoption(L, 1, NULL, lcipher_type_strs);
     lcipher_ctx *ctx = lua_newuserdata(L, sizeof(lcipher_ctx));
+    ctx->closed = true;
     luaL_setmetatable(L, LCIPHER_CTX_NAME);
 
     if (luai_unlikely(!pal_cipher_ctx_init(&ctx->ctx, type))) {
         luaL_error(L, "failed to create a %s cipher", lcipher_type_strs[type]);
     }
+    ctx->closed = false;
     return 1;
+}
+
+static int lcipher_ctx_close(lua_State *L) {
+    lcipher_ctx *ctx = lcipher_ctx_get(L, 1);
+    lcipher_ctx_cleanup(ctx);
+    return 0;
 }
 
 static int lcipher_ctx_gc(lua_State *L) {
     lcipher_ctx *ctx = LCIPHER_GET_CTX(L, 1);
-    pal_cipher_ctx_deinit(&ctx->ctx);
+    lcipher_ctx_cleanup(ctx);
     return 0;
 }
 
 static int lcipher_ctx_tostring(lua_State *L) {
     lcipher_ctx *ctx = LCIPHER_GET_CTX(L, 1);
-    lua_pushfstring(L, "cipher context (%p)", ctx);
+    if (!ctx->closed) {
+        lua_pushfstring(L, "cipher context (%p)", ctx);
+    } else {
+        lua_pushliteral(L, "cipher context (closed)");
+    }
     return 1;
 }
 
 static int lcipher_ctx_get_key_len(lua_State *L) {
-    lcipher_ctx *ctx = LCIPHER_GET_CTX(L, 1);
+    lcipher_ctx *ctx = lcipher_ctx_get(L, 1);
     lua_pushinteger(L, pal_cipher_get_key_len(&ctx->ctx));
     return 1;
 }
 
 static int lcipher_ctx_get_iv_len(lua_State *L) {
-    lcipher_ctx *ctx = LCIPHER_GET_CTX(L, 1);
+    lcipher_ctx *ctx = lcipher_ctx_get(L, 1);
     lua_pushinteger(L, pal_cipher_get_iv_len(&ctx->ctx));
     return 1;
 }
 
 static int lcipher_ctx_set_padding(lua_State *L) {
-    lcipher_ctx *ctx = LCIPHER_GET_CTX(L, 1);
+    lcipher_ctx *ctx = lcipher_ctx_get(L, 1);
     pal_cipher_padding padding = luaL_checkoption(L, 2, "NONE", lcipher_padding_strs);
     if (luai_unlikely(!pal_cipher_set_padding(&ctx->ctx, padding))) {
         luaL_error(L, "failed to set padding to the cipher");
@@ -148,7 +176,7 @@ static int lcipher_ctx_set_padding(lua_State *L) {
 }
 
 static int lcipher_ctx_begin(lua_State *L) {
-    lcipher_ctx *ctx = LCIPHER_GET_CTX(L, 1);
+    lcipher_ctx *ctx = lcipher_ctx_get(L, 1);
     pal_cipher_operation op = luaL_checkoption(L, 2, NULL, lcipher_op_strs);
     size_t keylen;
     const char *key = luaL_checklstring(L, 3, &keylen);
@@ -175,7 +203,7 @@ begin:
 }
 
 static int lcipher_ctx_update(lua_State *L) {
-    lcipher_ctx *ctx = LCIPHER_GET_CTX(L, 1);
+    lcipher_ctx *ctx = lcipher_ctx_get(L, 1);
     size_t inlen;
     const char *in = luaL_checklstring(L, 2, &inlen);
     size_t outlen = inlen + pal_cipher_get_block_size(&ctx->ctx);
@@ -189,7 +217,7 @@ static int lcipher_ctx_update(lua_State *L) {
 }
 
 static int lcipher_ctx_finish(lua_State *L) {
-    lcipher_ctx *ctx = LCIPHER_GET_CTX(L, 1);
+    lcipher_ctx *ctx = lcipher_ctx_get(L, 1);
     size_t outlen = pal_cipher_get_block_size(&ctx->ctx);
     luaL_Buffer B;
     char *out = luaL_buffinitsize(L, &B, outlen);
@@ -201,7 +229,7 @@ static int lcipher_ctx_finish(lua_State *L) {
 }
 
 static int lcipher_ctx_process(lua_State *L) {
-    lcipher_ctx *ctx = LCIPHER_GET_CTX(L, 1);
+    lcipher_ctx *ctx = lcipher_ctx_get(L, 1);
     pal_cipher_operation op = luaL_checkoption(L, 2, NULL, lcipher_op_strs);
     size_t keylen;
     const char *key = luaL_checklstring(L, 3, &keylen);
@@ -259,6 +287,7 @@ static int lcipher_ctx_process(lua_State *L) {
 static const luaL_Reg lcipher_ctx_metameth[] = {
     {"__index", NULL},  /* place holder */
     {"__gc", lcipher_ctx_gc},
+    {"__close", lcipher_ctx_gc},
     {"__tostring", lcipher_ctx_tostring},
     {NULL, NULL}
 };
@@ -274,6 +303,7 @@ static const luaL_Reg lcipher_ctx_meth[] = {
     {"update", lcipher_ctx_update},
     {"finish", lcipher_ctx_finish},
     {"process", lcipher_ctx_process},
+    {"close", lcipher_ctx_close},
     {NULL, NULL},
 };
 
