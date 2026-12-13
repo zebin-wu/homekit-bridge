@@ -16,7 +16,7 @@ string(REGEX REPLACE "[/.]" "_" filename ${INPUT})
 file(WRITE ${OUTPUT} "")
 
 file(APPEND ${OUTPUT} "// Auto generated. Don't edit it manually!\n\n")
-file(APPEND ${OUTPUT} "static const char ${filename}[] = {\n")
+file(APPEND ${OUTPUT} "static const char ${filename}[] __attribute__((aligned(8))) = {\n")
 
 set(offset 0)
 while(1)

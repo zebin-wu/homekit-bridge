@@ -115,7 +115,7 @@ function (target_add_embedfs target dir root_name)
                 -D OUTPUT=${header}
                 -D INPUT=${file}
                 -P ${CURRENT_DIR}/bin2hex.cmake
-            DEPENDS ${dir}/${file}
+            DEPENDS ${dir}/${file} ${CURRENT_DIR}/bin2hex.cmake
             COMMENT "Generating ${header}"
         )
     endforeach()
@@ -174,7 +174,7 @@ function(target_add_lua_binary_embedfs target root_name)
                     -D OUTPUT=${header}
                     -D INPUT=${bin}
                     -P ${CURRENT_DIR}/bin2hex.cmake
-                DEPENDS ${binary_dir}/${bin}
+                DEPENDS ${binary_dir}/${bin} ${CURRENT_DIR}/bin2hex.cmake
                 COMMENT "Generating ${header}"
             )
         endforeach()
